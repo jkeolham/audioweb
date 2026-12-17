@@ -5,7 +5,8 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "test": "node --test test/*.test.js"
+    "test": "node --test test/*.test.js",
+    "test:e2e": "node test/e2e-lang.mjs"
   },
   "overrides": {
     "@huggingface/transformers": "$@huggingface/transformers"
