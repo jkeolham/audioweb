@@ -128,17 +128,17 @@ export const translations = {
 };
 
 export function getLang() {
-  if (typeof localStorage !== "undefined") {
-    const saved = localStorage.getItem(STORAGE_KEY);
+  try {
+    const saved = typeof localStorage !== "undefined" ? localStorage.getItem(STORAGE_KEY) : null;
     if (saved === "ko" || saved === "en") return saved;
-  }
+  } catch { /* storage unavailable (private mode etc.) */ }
   return "ko";
 }
 
 export function setLang(lang) {
-  if (typeof localStorage !== "undefined") {
-    localStorage.setItem(STORAGE_KEY, lang);
-  }
+  try {
+    if (typeof localStorage !== "undefined") localStorage.setItem(STORAGE_KEY, lang);
+  } catch { /* ignore quota / unavailable storage */ }
 }
 
 export function toggleLang() {
