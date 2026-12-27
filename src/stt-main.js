@@ -1,10 +1,10 @@
 import { splitTurns, labelTurns, invertLabels, filterIntroBeep } from "./pcm.js";
-import { serialize, parse, fmtTime } from "./transcript.js";
+import { serialize, parse, fmtTime, parseStoredList } from "./transcript.js";
 import { initLangButton, t, getLang } from "./i18n.js";
 
 const $ = (id) => document.getElementById(id);
 const RATE = 16000;
-let audio, turns = [], fileName = "", worker, playing;
+let audio, turns = [], fileName = "", worker, playing, playCtx;
 let currentLang = getLang();
 let lastStatusType = "idle"; // "idle", "decoding", "loading", "done", "error", etc.
 let lastStatusData = null;
@@ -34,6 +34,8 @@ function updateStatusText(lang) {
     statusEl.textContent = t("sttNoSpeech", lang);
   } else if (lastStatusType === "file_error" && lastStatusData) {
     statusEl.textContent = t("sttFileError", lang)(lastStatusData.msg);
+  } else if (lastStatusType === "save_error" && lastStatusData) {
+    statusEl.textContent = t("sttSaveError", lang)(lastStatusData.msg);
   } else if (lastStatusType === "saved") {
     statusEl.textContent = t("sttSavedAlert", lang);
   } else if (lastStatusType === "history_loaded") {
@@ -112,17 +114,27 @@ function newWorker() {
       $("bar").hidden = true;
       updateStatusText(lang);
       setFilePickerDisabled(false);
+      $("file").value = ""; // allow re-selecting the same file
     } else if (m.type === "error") {
       lastStatusType = "error";
       lastStatusData = { msg: m.msg };
       $("bar").hidden = true;
       updateStatusText(lang);
       setFilePickerDisabled(false);
+      $("file").value = ""; // same-file re-select must fire onchange again
+      worker.terminate(); // a failed worker/model is not reused; next run starts fresh
+      worker = null;
     }
   };
 }
 
 function render() {
+  // Preserve textarea focus + caret across full re-renders (language
+  // switch, label flip) so editing position is not lost.
+  const active = document.activeElement;
+  const focusI = active?.closest?.("#turns [data-i]")?.dataset.i;
+  const sel = focusI != null && active.tagName === "TEXTAREA"
+    ? [active.selectionStart, active.selectionEnd] : null;
   $("turns").innerHTML = "";
   $("tools").hidden = !turns.length;
   turns.forEach((tItem, i) => {
@@ -136,19 +148,26 @@ function render() {
     d.querySelector("textarea").oninput = (e) => (tItem.text = e.target.value);
     d.querySelector(".who").onclick = () => {
       tItem.speaker = tItem.speaker === "강사" ? "학생" : "강사";
-      render();
+      d.className = "turn " + tItem.speaker; // in place: no re-render, focus kept
+      d.querySelector(".who").textContent = getSpeakerLabel(tItem.speaker, currentLang);
     };
     d.querySelector(".play").onclick = () => play(tItem);
     $("turns").append(d);
   });
+  if (sel) {
+    const ta = document.querySelector(`#turns [data-i="${focusI}"] textarea`);
+    if (ta) { ta.focus(); ta.setSelectionRange(sel[0], sel[1]); }
+  }
 }
 
 function play(tItem) {
   if (!audio) return;
-  playing?.stop();
-  const ctx = new AudioContext(), src = ctx.createBufferSource();
+  try { playing?.stop(); } catch { /* already ended */ }
+  playCtx ??= new AudioContext(); // reuse: browsers cap live AudioContexts
+  if (playCtx.state === "suspended") playCtx.resume();
+  const src = playCtx.createBufferSource();
   src.buffer = audio;
-  src.connect(ctx.destination);
+  src.connect(playCtx.destination);
   src.start(0, tItem.startMs / 1000, (tItem.endMs - tItem.startMs) / 1000);
   playing = src;
 }
@@ -164,10 +183,11 @@ $("txt").onclick = () => {
   a.href = URL.createObjectURL(new Blob([serialize(turns)], { type: "text/plain" }));
   a.download = (fileName.replace(/\.[^.]+$/, "") || "transcript") + ".txt";
   a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 };
 
 const KEY = "audioweb.transcripts";
-const store = () => JSON.parse(localStorage.getItem(KEY) ?? "[]");
+const store = () => parseStoredList(localStorage.getItem(KEY));
 
 function renderHistory() {
   $("history").innerHTML = "";
@@ -195,7 +215,7 @@ function renderHistory() {
     delBtn.onclick = () => {
       const s = store();
       s.splice(idx, 1);
-      localStorage.setItem(KEY, JSON.stringify(s));
+      try { localStorage.setItem(KEY, JSON.stringify(s)); } catch { /* keep UI in sync below */ }
       renderHistory();
     };
     $("history").append(r);
@@ -206,7 +226,14 @@ function renderHistory() {
 }
 
 $("save").onclick = () => {
-  localStorage.setItem(KEY, JSON.stringify([{ name: fileName, at: Date.now(), body: serialize(turns) }, ...store()]));
+  try {
+    localStorage.setItem(KEY, JSON.stringify([{ name: fileName, at: Date.now(), body: serialize(turns) }, ...store()]));
+  } catch (err) { // quota exceeded etc.: tell the user instead of dying silently
+    lastStatusType = "save_error";
+    lastStatusData = { msg: err.message ?? err };
+    updateStatusText(currentLang);
+    return;
+  }
   renderHistory();
   lastStatusType = "saved";
   updateStatusText(currentLang);
@@ -224,7 +251,11 @@ $("file").onchange = async (e) => {
     lastStatusType = "decoding";
     updateStatusText(currentLang);
     const ctx = new AudioContext({ sampleRate: RATE });
-    audio = await ctx.decodeAudioData(await f.arrayBuffer());
+    try {
+      audio = await ctx.decodeAudioData(await f.arrayBuffer());
+    } finally {
+      ctx.close(); // decode-only context; the AudioBuffer stays usable for playback
+    }
     const mono = new Float32Array(audio.length);
     for (let c = 0; c < audio.numberOfChannels; c++) {
       const ch = audio.getChannelData(c);
@@ -238,6 +269,7 @@ $("file").onchange = async (e) => {
       lastStatusType = "no_speech";
       updateStatusText(currentLang);
       setFilePickerDisabled(false);
+      e.target.value = "";
       return;
     }
     const who = labelTurns(ranges.length);
@@ -249,12 +281,16 @@ $("file").onchange = async (e) => {
     }));
     render();
     if (!worker) newWorker();
+    // Transfer mono.buffer (zero-copy): mono is detached here and never
+    // reused on this side. Playback uses the separate `audio` buffer, and
+    // a retry re-decodes from the re-selected file.
     worker.postMessage({ pcm: mono, turns: ranges }, [mono.buffer]);
   } catch (err) {
     lastStatusType = "file_error";
     lastStatusData = { msg: err.message ?? err };
     updateStatusText(currentLang);
     setFilePickerDisabled(false);
+    e.target.value = "";
   }
 };
 

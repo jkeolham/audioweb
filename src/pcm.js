@@ -14,20 +14,37 @@ export function floatToInt16(x) {
   return out;
 }
 
-// ponytail: fixed amplitude threshold; add adaptive noise floor if noisy recordings split badly
-export function splitTurns(x, rate, { threshold = 0.015, minSilenceMs = 700, minTurnMs = 300 } = {}) {
+// Adaptive threshold from the window-peak distribution: the 10th
+// percentile approximates the noise floor (pauses), the max the speech
+// level. Quiet recordings get a lower bar than the old fixed 0.015 and
+// noisy ones a bar above the floor. Clamped so all-speech (floor near
+// speech level) and near-silence stay sane. An explicit threshold wins.
+export function adaptiveThreshold(peaks) {
+  if (!peaks.length) return 0.015;
+  const sorted = [...peaks].sort((a, b) => a - b);
+  const floor = sorted[Math.floor(sorted.length * 0.1)];
+  const max = sorted[sorted.length - 1];
+  return Math.min(0.1, Math.max(0.004, floor * 2, max * 0.05));
+}
+
+export function splitTurns(x, rate, { threshold, minSilenceMs = 700, minTurnMs = 300 } = {}) {
   const win = Math.floor(rate * 0.02), minSil = Math.ceil(minSilenceMs / 20), turns = [];
+  const peaks = [];
+  for (let w = 0; w * win < x.length; w++) {
+    let peak = 0;
+    for (let i = w * win, e = Math.min(i + win, x.length); i < e; i++) peak = Math.max(peak, Math.abs(x[i]));
+    peaks.push(peak);
+  }
+  const thr = threshold ?? adaptiveThreshold(peaks);
   let start = -1, lastVoice = -1, silent = 0;
   const close = () => {
     if (start >= 0 && ((lastVoice - start) / rate) * 1000 >= minTurnMs) turns.push({ start, end: lastVoice });
     start = -1;
   };
-  for (let w = 0; w * win < x.length; w++) {
-    let peak = 0;
-    for (let i = w * win, e = Math.min(i + win, x.length); i < e; i++) peak = Math.max(peak, Math.abs(x[i]));
-    if (peak >= threshold) { if (start < 0) start = w * win; lastVoice = Math.min((w + 1) * win, x.length); silent = 0; }
+  peaks.forEach((peak, w) => {
+    if (peak >= thr) { if (start < 0) start = w * win; lastVoice = Math.min((w + 1) * win, x.length); silent = 0; }
     else if (start >= 0 && ++silent >= minSil) close();
-  }
+  });
   close();
   return turns;
 }

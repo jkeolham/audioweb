@@ -17,7 +17,12 @@ self.onmessage = async ({ data: { pcm, turns } }) => {
       const { start, end } = turns[i];
       const seg = pcm.subarray(start, end);
       // Whisper hallucinates on very short clips
-      const text = seg.length < RATE * 0.25 ? "" : (await asr(seg, { chunk_length_s: 30 })).text.trim();
+      // Long turns: overlap chunks with a stride so speech at chunk
+      // boundaries is not dropped.
+      const opts = seg.length > RATE * 30
+        ? { chunk_length_s: 30, stride_length_s: 5 }
+        : { chunk_length_s: 30 };
+      const text = seg.length < RATE * 0.25 ? "" : (await asr(seg, opts)).text.trim();
       postMessage({ type: "turn", i, text });
     }
     postMessage({ type: "done" });
