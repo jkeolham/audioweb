@@ -132,3 +132,48 @@ test("filterIntroBeep keeps all turns when first turn is speech", () => {
   const filtered = filterIntroBeep(turns, fullAudio, r);
   assert.equal(filtered.length, 2, "No turns should be removed if first turn is voice");
 });
+
+// --- review fixes (item: stt codebase improvement) ---
+import { adaptiveThreshold } from "../src/pcm.js";
+import { parseStoredList } from "../src/transcript.js";
+
+test("parse skips stray lines and keeps broken lines as continuations", () => {
+  const body = "garbage before\n[00:00.0-00:02.0] 강사: Hello\nnot a header\n[00:02.0-00:03.0] 학생: Hi\n";
+  assert.deepEqual(parse(body), [
+    { startMs: 0, endMs: 2000, speaker: "강사", text: "Hello\nnot a header" },
+    { startMs: 2000, endMs: 3000, speaker: "학생", text: "Hi" },
+  ]);
+});
+test("transcript round-trips multi-line edited text", () => {
+  const turns = [{ startMs: 0, endMs: 5400, speaker: "강사", text: "line one\nline two\n\nline four" }];
+  assert.deepEqual(parse(serialize(turns)), turns);
+});
+test("parseStoredList tolerates corrupt or non-array storage", () => {
+  assert.deepEqual(parseStoredList("{broken"), []);
+  assert.deepEqual(parseStoredList('{"a":1}'), []);
+  assert.deepEqual(parseStoredList(null), []);
+  assert.deepEqual(parseStoredList('[{"name":"x"}]'), [{ name: "x" }]);
+});
+test("splitTurns detects quiet speech below the old fixed threshold", () => {
+  const r = 16000;
+  const x = cat(tone(2, r, 1000, 0.008), silence(1, r), tone(2, r, 1000, 0.008));
+  assert.equal(splitTurns(x, r).length, 2);
+});
+test("splitTurns ignores a constant noise floor above the old threshold", () => {
+  const r = 16000;
+  const noise = (sec) => Float32Array.from({ length: sec * r }, () => 0.03);
+  const x = cat(noise(1), tone(2, r, 1000, 0.5), noise(1), tone(2, r, 1000, 0.5), noise(1));
+  // noise added under speech too, like a real recording
+  for (let i = 0; i < x.length; i++) x[i] += 0.03;
+  assert.equal(splitTurns(x, r).length, 2);
+});
+test("splitTurns explicit threshold still wins over adaptive", () => {
+  const r = 16000;
+  const x = cat(tone(2, r, 1000, 0.008), silence(1, r), tone(2, r, 1000, 0.008));
+  assert.equal(splitTurns(x, r, { threshold: 0.015 }).length, 0);
+});
+test("adaptiveThreshold clamps for silence and all-speech", () => {
+  assert.equal(adaptiveThreshold([]), 0.015);
+  assert.equal(adaptiveThreshold([0, 0, 0]), 0.004);
+  assert.ok(adaptiveThreshold([0.5, 0.5, 0.5]) <= 0.1);
+});
