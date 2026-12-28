@@ -8,6 +8,7 @@ let isPlayingPreview = false;
 let isGeneratingMp3 = false;
 let previewCtx = null;
 let previewSource = null;
+let currentJobId = 0;
 
 function populateVoices(lang) {
   const select = $("voice");
@@ -64,12 +65,8 @@ function stopPreview(triggerStatus = true) {
     previewSource.disconnect();
     previewSource = null;
   }
-  if (previewCtx) {
-    try {
-      previewCtx.close();
-    } catch (_) {}
-    previewCtx = null;
-  }
+  // Keep previewCtx alive: closing it would re-lock audio on iOS and
+  // force a new user gesture before the next preview can play.
   if (isPlayingPreview) {
     isPlayingPreview = false;
     updateButtons();
@@ -79,10 +76,23 @@ function stopPreview(triggerStatus = true) {
   }
 }
 
+// Must run synchronously inside the click handler (before any long await /
+// worker round-trip) so iOS treats the context as user-activated.
+function unlockAudio() {
+  try {
+    if (!previewCtx || previewCtx.state === "closed") {
+      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+      previewCtx = new AudioContextClass();
+    }
+    if (previewCtx.state === "suspended") previewCtx.resume().catch(() => {});
+  } catch { /* playPcm will surface the failure */ }
+  return previewCtx;
+}
+
 function playPcm(pcm, sampleRate = 24000) {
   stopPreview(false);
-  const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-  previewCtx = new AudioContextClass({ sampleRate });
+  if (!unlockAudio()) throw new Error("AudioContext unavailable");
+  // Buffer carries its own sampleRate; the context resamples on playback.
   const buffer = previewCtx.createBuffer(1, pcm.length, sampleRate);
   buffer.getChannelData(0).set(pcm);
 
@@ -99,10 +109,29 @@ function playPcm(pcm, sampleRate = 24000) {
   $("status").textContent = t("ttsPreviewing", currentLang);
 }
 
-const worker = new Worker(new URL("./tts-worker.js", import.meta.url), { type: "module" });
-let url;
+let worker, url;
 
-worker.onmessage = ({ data: m }) => {
+function unlockAfterWorkerFailure(msg) {
+  isPreviewLoading = false;
+  isGeneratingMp3 = false;
+  updateButtons();
+  $("bar").hidden = true;
+  $("status").textContent = t("ttsError", currentLang)(msg);
+  try { worker?.terminate(); } catch { /* ignore */ }
+  worker = null; // recreated on next request
+}
+
+function newWorker() {
+  worker = new Worker(new URL("./tts-worker.js", import.meta.url), { type: "module" });
+  worker.onerror = (e) => unlockAfterWorkerFailure(e.message || "worker error");
+  worker.onmessageerror = () => unlockAfterWorkerFailure("worker message error");
+  worker.onmessage = handleWorkerMessage;
+  return worker;
+}
+const ensureWorker = () => worker ?? newWorker();
+
+function handleWorkerMessage({ data: m }) {
+  if (m.jobId !== undefined && m.jobId !== currentJobId) return; // stale job
   const lang = currentLang;
   if (m.type === "status") {
     $("status").textContent = t("ttsModelLoading", lang);
@@ -117,9 +146,15 @@ worker.onmessage = ({ data: m }) => {
     $("bar").value = m.done;
     $("status").textContent = t("ttsConverting", lang)(m.done, m.total);
   } else if (m.type === "preview_ready") {
-    isPreviewLoading = false;
-    $("bar").hidden = true;
-    playPcm(m.pcm, m.sampleRate);
+    try {
+      $("bar").hidden = true;
+      playPcm(m.pcm, m.sampleRate);
+    } catch (err) {
+      $("status").textContent = t("ttsError", lang)(err.message ?? String(err));
+    } finally {
+      isPreviewLoading = false;
+      updateButtons();
+    }
   } else if (m.type === "done") {
     isGeneratingMp3 = false;
     updateButtons();
@@ -141,7 +176,7 @@ worker.onmessage = ({ data: m }) => {
     $("status").textContent = t("ttsError", lang)(errorText);
     $("bar").hidden = true;
   }
-};
+}
 
 $("preview").onclick = () => {
   if (isPlayingPreview) {
@@ -155,13 +190,15 @@ $("preview").onclick = () => {
     return;
   }
 
+  unlockAudio(); // synchronous, inside the user gesture (iOS)
   stopPreview(false);
   $("player").hidden = true;
   $("dl").hidden = true;
   isPreviewLoading = true;
   updateButtons();
 
-  worker.postMessage({
+  ensureWorker().postMessage({
+    jobId: ++currentJobId,
     action: "preview",
     text,
     voice: $("voice").value,
@@ -170,6 +207,7 @@ $("preview").onclick = () => {
 };
 
 $("go").onclick = () => {
+  unlockAudio();
   stopPreview(false);
 
   const text = $("text").value.trim();
@@ -183,7 +221,8 @@ $("go").onclick = () => {
   $("dl").hidden = true;
   $("player").hidden = true;
 
-  worker.postMessage({
+  ensureWorker().postMessage({
+    jobId: ++currentJobId,
     action: "generate",
     text,
     voice: $("voice").value,

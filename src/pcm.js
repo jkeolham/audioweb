@@ -112,7 +112,7 @@ export function filterIntroBeep(turns, fullAudio, rate, { maxStartSec = 3.5, max
   return result;
 }
 
-// --- Speaker assignment (item 16) ---
+// --- Speaker assignment ---
 // Previously labels simply alternated (i%2), so one speaker pausing
 // mid-thought split into two turns and flipped every later label.
 // Now each turn gets acoustic features and turns are split into two

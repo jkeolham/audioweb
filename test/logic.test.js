@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { resample, splitTurns, labelTurns, invertLabels, floatToInt16, filterIntroBeep, isBeepTone } from "../src/pcm.js";
 import { serialize, parse, fmtTime } from "../src/transcript.js";
 import { t, translations, getLang, setLang, toggleLang } from "../src/i18n.js";
+import { loadTranscripts, saveTranscripts, MAX_TRANSCRIPTS, TRANSCRIPTS_KEY } from "../src/storage.js";
+import { readFileSync } from "node:fs";
 
 const tone = (sec, rate, freq = 1000, amp = 0.5) =>
   Float32Array.from({ length: Math.floor(sec * rate) }, (_, i) => amp * Math.sin((2 * Math.PI * freq * i) / rate));
@@ -178,7 +180,7 @@ test("adaptiveThreshold clamps for silence and all-speech", () => {
   assert.ok(adaptiveThreshold([0.5, 0.5, 0.5]) <= 0.1);
 });
 
-// --- speaker assignment (item 16) ---
+// --- speaker assignment ---
 import { assignSpeakers, mergeSameSpeaker } from "../src/pcm.js";
 
 const voice = (sec, rate, f0, amp = 0.5) =>
@@ -229,4 +231,62 @@ test("splitTurns defaults catch short replies and 0.5s pauses", () => {
   const r = 16000;
   const x = cat(voice(1, r, 110), silence(0.5, r), voice(0.2, r, 220), silence(0.5, r), voice(1, r, 110));
   assert.equal(splitTurns(x, r).length, 3);
+});
+
+// Phase 1 hotfix regressions
+test("transcript round-trips newlines, CR and literal backslash-n", () => {
+  const turns = [
+    { startMs: 0, endMs: 1000, speaker: "강사", text: "line1\nline2\r\nline3" },
+    { startMs: 1000, endMs: 2000, speaker: "학생", text: "literal \\n and \\\\ backslash" },
+  ];
+  const body = serialize(turns);
+  assert.equal(body.trim().split("\n").length, 2, "one physical line per turn");
+  assert.deepEqual(parse(body), turns);
+});
+test("transcript parses legacy unescaped format", () => {
+  assert.deepEqual(
+    parse("[00:00.0-00:05.4] 강사: Hi: how are you?\n[01:01.0-01:03.2] 학생: Fine.\n"),
+    [{ startMs: 0, endMs: 5400, speaker: "강사", text: "Hi: how are you?" },
+     { startMs: 61000, endMs: 63200, speaker: "학생", text: "Fine." }]);
+  assert.deepEqual(parse(""), []);
+  assert.throws(() => parse("garbage line\n"), /bad line/);
+});
+test("[hidden] CSS rule cannot be overridden by .btn/.row display", () => {
+  const css = readFileSync(new URL("../src/style.css", import.meta.url), "utf8");
+  assert.match(css, /\[hidden\]\s*\{\s*display:\s*none\s*!important/);
+});
+const fakeStorage = (initial = {}) => {
+  const map = new Map(Object.entries(initial));
+  return { map, getItem: (k) => map.get(k) ?? null, setItem: (k, v) => map.set(k, String(v)) };
+};
+test("loadTranscripts recovers from corrupt or non-array storage", () => {
+  assert.deepEqual(loadTranscripts(fakeStorage({ [TRANSCRIPTS_KEY]: "{corrupt" })), []);
+  assert.deepEqual(loadTranscripts(fakeStorage({ [TRANSCRIPTS_KEY]: '{"a":1}' })), []);
+  assert.deepEqual(loadTranscripts(fakeStorage()), []);
+  assert.deepEqual(loadTranscripts(null), []);
+  const throwing = { getItem: () => { throw new Error("denied"); }, setItem: () => {} };
+  assert.deepEqual(loadTranscripts(throwing), []);
+  const good = fakeStorage({ [TRANSCRIPTS_KEY]: JSON.stringify([{ name: "a", body: "x" }, { name: "bad" }, null]) });
+  assert.deepEqual(loadTranscripts(good), [{ name: "a", body: "x" }]);
+});
+test("saveTranscripts caps at 50 and trims oldest on quota errors", () => {
+  const st = fakeStorage();
+  const many = Array.from({ length: 80 }, (_, i) => ({ name: `t${i}`, body: "x" }));
+  const saved = saveTranscripts(many, st);
+  assert.equal(saved.length, MAX_TRANSCRIPTS);
+  assert.equal(saved[0].name, "t0");
+  assert.equal(loadTranscripts(st).length, MAX_TRANSCRIPTS);
+
+  let calls = 0;
+  const quota = {
+    getItem: () => null,
+    setItem: (k, v) => { calls++; if (JSON.parse(v).length > 4) { const e = new Error("quota"); e.name = "QuotaExceededError"; throw e; } },
+  };
+  const trimmed = saveTranscripts(many.slice(0, 50), quota);
+  assert.ok(trimmed.length <= 4 && trimmed[0].name === "t0", "newest kept, oldest dropped");
+  assert.ok(calls > 1);
+
+  const alwaysFull = { getItem: () => null, setItem: () => { throw new Error("quota"); } };
+  assert.equal(saveTranscripts(many.slice(0, 3), alwaysFull), null);
+  assert.equal(saveTranscripts(many, null), null);
 });

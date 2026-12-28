@@ -43,6 +43,12 @@ try {
   assert.equal(await page.textContent("#file-name"), "No file chosen");
   assert.equal(await page.textContent("#skip-beep-label"), "Skip intro beep");
 
+  // [hidden] must win over .btn/.row display rules before generation/transcription
+  await page.goto(base + "/tts.html");
+  assert.equal(await page.$eval("#dl", (e) => getComputedStyle(e).display), "none", "mp3 다운로드 버튼은 생성 전 숨겨져야 합니다.");
+  await page.goto(base + "/stt.html");
+  assert.equal(await page.$eval("#tools", (e) => getComputedStyle(e).display), "none", "도구 버튼은 전사 전 숨겨져야 합니다.");
+
   console.log("✅ e2e-lang: ALL TESTS PASSED");
 } finally {
   await browser.close();

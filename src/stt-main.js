@@ -1,10 +1,11 @@
 import { splitTurns, assignSpeakers, mergeSameSpeaker, invertLabels, filterIntroBeep } from "./pcm.js";
-import { serialize, parse, fmtTime, parseStoredList } from "./transcript.js";
+import { serialize, parse, fmtTime } from "./transcript.js";
 import { initLangButton, t, getLang } from "./i18n.js";
+import { loadTranscripts, saveTranscripts } from "./storage.js";
 
 const $ = (id) => document.getElementById(id);
 const RATE = 16000;
-let audio, turns = [], fileName = "", worker, playing, playCtx;
+let audio, turns = [], fileName = "", worker, playing, playCtx, wakeLock, currentJobId = 0;
 let currentLang = getLang();
 let lastStatusType = "idle"; // "idle", "decoding", "loading", "done", "error", etc.
 let lastStatusData = null;
@@ -84,9 +85,35 @@ function updateFilePickerUI(lang) {
   }
 }
 
+async function acquireWakeLock() {
+  try {
+    const sentinel = (await navigator.wakeLock?.request("screen")) ?? null;
+    wakeLock = sentinel;
+    sentinel?.addEventListener?.("release", () => { if (wakeLock === sentinel) wakeLock = null; });
+  } catch { wakeLock = null; /* unsupported / denied: ignore */ }
+}
+function releaseWakeLock() {
+  try { wakeLock?.release(); } catch { /* ignore */ }
+  wakeLock = null;
+}
+function unlockAfterWorkerFailure(msg) {
+  releaseWakeLock();
+  lastStatusType = "error";
+  lastStatusData = { msg };
+  if ($("bar")) $("bar").hidden = true;
+  updateStatusText(currentLang);
+  setFilePickerDisabled(false);
+  // A crashed worker may never answer again; recreate it on the next job.
+  try { worker?.terminate(); } catch { /* ignore */ }
+  worker = null;
+}
+
 function newWorker() {
   worker = new Worker(new URL("./stt-worker.js", import.meta.url), { type: "module" });
+  worker.onerror = (e) => unlockAfterWorkerFailure(e.message || "worker error");
+  worker.onmessageerror = () => unlockAfterWorkerFailure("worker message error");
   worker.onmessage = ({ data: m }) => {
+    if (m.jobId !== undefined && m.jobId !== currentJobId) return; // stale job
     const lang = currentLang;
     if (m.type === "status") {
       lastStatusType = "loading";
@@ -106,16 +133,19 @@ function newWorker() {
       $("bar").value = m.done;
       updateStatusText(lang);
     } else if (m.type === "turn") {
+      if (!turns[m.i]) return;
       turns[m.i].text = m.text;
       const ta = document.querySelector(`#turns [data-i="${m.i}"] textarea`);
       if (ta) ta.value = m.text;
     } else if (m.type === "done") {
+      releaseWakeLock();
       lastStatusType = "done";
       $("bar").hidden = true;
       updateStatusText(lang);
       setFilePickerDisabled(false);
       $("file").value = ""; // allow re-selecting the same file
     } else if (m.type === "error") {
+      releaseWakeLock();
       lastStatusType = "error";
       lastStatusData = { msg: m.msg };
       $("bar").hidden = true;
@@ -162,9 +192,13 @@ function render() {
 
 function play(tItem) {
   if (!audio) return;
-  try { playing?.stop(); } catch { /* already ended */ }
-  playCtx ??= new AudioContext(); // reuse: browsers cap live AudioContexts
-  if (playCtx.state === "suspended") playCtx.resume();
+  try { playing?.stop(); } catch { /* already stopped */ }
+  // Reuse one AudioContext instead of leaking a new one per play.
+  if (!playCtx || playCtx.state === "closed") {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    playCtx = new AC();
+  }
+  if (playCtx.state === "suspended") playCtx.resume().catch(() => {});
   const src = playCtx.createBufferSource();
   src.buffer = audio;
   src.connect(playCtx.destination);
@@ -186,8 +220,7 @@ $("txt").onclick = () => {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 };
 
-const KEY = "audioweb.transcripts";
-const store = () => parseStoredList(localStorage.getItem(KEY));
+const store = () => loadTranscripts();
 
 function renderHistory() {
   $("history").innerHTML = "";
@@ -204,18 +237,26 @@ function renderHistory() {
     delBtn.textContent = t("delete", lang);
 
     openBtn.onclick = () => {
-      audio = null;
-      fileName = h.name;
-      updateFilePickerUI(lang);
-      turns = parse(h.body);
-      render();
-      lastStatusType = "history_loaded";
-      updateStatusText(lang);
+      try {
+        const parsed = parse(h.body);
+        audio = null;
+        fileName = h.name;
+        updateFilePickerUI(lang);
+        turns = parsed;
+        render();
+        lastStatusType = "history_loaded";
+        updateStatusText(lang);
+      } catch (err) {
+        // Corrupt saved line: keep current turns, tell the user, stay usable.
+        lastStatusType = "error";
+        lastStatusData = { msg: err.message ?? String(err) };
+        updateStatusText(lang);
+      }
     };
     delBtn.onclick = () => {
       const s = store();
       s.splice(idx, 1);
-      try { localStorage.setItem(KEY, JSON.stringify(s)); } catch { /* keep UI in sync below */ }
+      saveTranscripts(s);
       renderHistory();
     };
     $("history").append(r);
@@ -226,16 +267,14 @@ function renderHistory() {
 }
 
 $("save").onclick = () => {
-  try {
-    localStorage.setItem(KEY, JSON.stringify([{ name: fileName, at: Date.now(), body: serialize(turns) }, ...store()]));
-  } catch (err) { // quota exceeded etc.: tell the user instead of dying silently
-    lastStatusType = "save_error";
-    lastStatusData = { msg: err.message ?? err };
-    updateStatusText(currentLang);
-    return;
-  }
+  const saved = saveTranscripts([{ name: fileName, at: Date.now(), body: serialize(turns) }, ...store()]);
   renderHistory();
-  lastStatusType = "saved";
+  if (saved) {
+    lastStatusType = "saved";
+  } else {
+    lastStatusType = "save_error";
+    lastStatusData = { msg: "storage full" };
+  }
   updateStatusText(currentLang);
 };
 
@@ -247,6 +286,8 @@ $("file").onchange = async (e) => {
   turns = [];
   render();
   setFilePickerDisabled(true);
+  const jobId = ++currentJobId;
+  acquireWakeLock();
   try {
     lastStatusType = "decoding";
     updateStatusText(currentLang);
@@ -254,7 +295,8 @@ $("file").onchange = async (e) => {
     try {
       audio = await ctx.decodeAudioData(await f.arrayBuffer());
     } finally {
-      ctx.close(); // decode-only context; the AudioBuffer stays usable for playback
+      // Decode-only context; the AudioBuffer stays usable for playback.
+      ctx.close().catch(() => {});
     }
     const mono = new Float32Array(audio.length);
     for (let c = 0; c < audio.numberOfChannels; c++) {
@@ -266,6 +308,7 @@ $("file").onchange = async (e) => {
       ranges = filterIntroBeep(ranges, mono, RATE);
     }
     if (!ranges.length) {
+      releaseWakeLock();
       lastStatusType = "no_speech";
       updateStatusText(currentLang);
       setFilePickerDisabled(false);
@@ -291,8 +334,9 @@ $("file").onchange = async (e) => {
     // Transfer mono.buffer (zero-copy): mono is detached here and never
     // reused on this side. Playback uses the separate `audio` buffer, and
     // a retry re-decodes from the re-selected file.
-    worker.postMessage({ pcm: mono, turns: ranges }, [mono.buffer]);
+    worker.postMessage({ jobId, pcm: mono, turns: ranges }, [mono.buffer]);
   } catch (err) {
+    releaseWakeLock();
     lastStatusType = "file_error";
     lastStatusData = { msg: err.message ?? err };
     updateStatusText(currentLang);
