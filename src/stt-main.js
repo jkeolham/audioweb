@@ -1,4 +1,4 @@
-import { splitTurns, labelTurns, invertLabels, filterIntroBeep } from "./pcm.js";
+import { splitTurns, assignSpeakers, mergeSameSpeaker, invertLabels, filterIntroBeep } from "./pcm.js";
 import { serialize, parse, fmtTime, parseStoredList } from "./transcript.js";
 import { initLangButton, t, getLang } from "./i18n.js";
 
@@ -272,7 +272,14 @@ $("file").onchange = async (e) => {
       e.target.value = "";
       return;
     }
-    const who = labelTurns(ranges.length);
+    // Speaker labels from acoustic clustering (channel balance first
+    // when stereo), not turn alternation: a mid-thought pause must not
+    // flip every later label. Adjacent same-speaker turns merge.
+    const channels = audio.numberOfChannels >= 2
+      ? [audio.getChannelData(0), audio.getChannelData(1)] : null;
+    const merged = mergeSameSpeaker(ranges, assignSpeakers(ranges, mono, RATE, channels), RATE);
+    ranges = merged.ranges;
+    const who = merged.labels;
     turns = ranges.map((r, i) => ({
       startMs: Math.round((r.start / RATE) * 1000),
       endMs: Math.round((r.end / RATE) * 1000),

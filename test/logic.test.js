@@ -177,3 +177,56 @@ test("adaptiveThreshold clamps for silence and all-speech", () => {
   assert.equal(adaptiveThreshold([0, 0, 0]), 0.004);
   assert.ok(adaptiveThreshold([0.5, 0.5, 0.5]) <= 0.1);
 });
+
+// --- speaker assignment (item 16) ---
+import { assignSpeakers, mergeSameSpeaker } from "../src/pcm.js";
+
+const voice = (sec, rate, f0, amp = 0.5) =>
+  Float32Array.from({ length: Math.floor(sec * rate) }, (_, i) => {
+    const t = i / rate;
+    return amp * (Math.sin(2 * Math.PI * f0 * t) * 0.5 +
+      Math.sin(2 * Math.PI * f0 * 2 * t) * 0.25 +
+      Math.sin(2 * Math.PI * f0 * 3 * t) * 0.15);
+  });
+
+test("assignSpeakers keeps same-speaker consecutive turns on one label", () => {
+  const r = 16000;
+  // instructor, instructor again after a pause, student, instructor,
+  // student, student: alternation would flip everything after turn 2.
+  const x = cat(voice(1.5, r, 110), silence(0.8, r), voice(1.5, r, 115), silence(0.8, r),
+    voice(1.5, r, 220), silence(0.8, r), voice(1.5, r, 108), silence(0.8, r),
+    voice(1.5, r, 225), silence(0.8, r), voice(1.5, r, 215));
+  const ranges = splitTurns(x, r);
+  assert.equal(ranges.length, 6);
+  assert.deepEqual(assignSpeakers(ranges, x, r),
+    ["강사", "강사", "학생", "강사", "학생", "학생"]);
+});
+
+test("assignSpeakers uses stereo channel balance when pitch is identical", () => {
+  const r = 16000;
+  const seg = (ch) => { // same voice, hard-panned to one channel
+    const v = voice(1.5, r, 150), sil = silence(0.8, r);
+    const quiet = silence(2.3, r); return ch === 0 ? [cat(v, sil), quiet] : [quiet, cat(v, sil)];
+  };
+  const parts = [seg(0), seg(0), seg(1), seg(0), seg(1)];
+  const L = cat(...parts.map((p) => p[0])), R = cat(...parts.map((p) => p[1]));
+  const mono = Float32Array.from(L, (v, i) => (v + R[i]) / 2);
+  const ranges = splitTurns(mono, r);
+  assert.equal(ranges.length, 5);
+  assert.deepEqual(assignSpeakers(ranges, mono, r, [L, R]),
+    ["강사", "강사", "학생", "강사", "학생"]);
+});
+
+test("mergeSameSpeaker merges short-gap same-label turns only", () => {
+  const r = 16000;
+  const ranges = [{ start: 0, end: r }, { start: 2 * r, end: 3 * r }, { start: 10 * r, end: 11 * r }, { start: 12 * r, end: 13 * r }];
+  const merged = mergeSameSpeaker(ranges, ["강사", "강사", "강사", "학생"], r);
+  assert.deepEqual(merged.labels, ["강사", "강사", "학생"]);
+  assert.deepEqual(merged.ranges[0], { start: 0, end: 3 * r });
+});
+
+test("splitTurns defaults catch short replies and 0.5s pauses", () => {
+  const r = 16000;
+  const x = cat(voice(1, r, 110), silence(0.5, r), voice(0.2, r, 220), silence(0.5, r), voice(1, r, 110));
+  assert.equal(splitTurns(x, r).length, 3);
+});
