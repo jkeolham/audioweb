@@ -1,9 +1,22 @@
 import { getLang, t } from "./i18n.js";
 
-export const APP_VERSION = "1.1.1";
+export const APP_VERSION = "1.2.0";
 
 // Newest first.  Keep entries short and user-facing; both languages.
 export const CHANGELOG = [
+  {
+    version: "1.2.0",
+    ko: [
+      "변환 속도 개선: 기본 인식을 가벼운 모델로 바꾸고(정확도 우선 선택 가능), 턴 사이 침묵을 빼고 묶어 변환하며, 페이지를 열 때부터 모델을 준비합니다.",
+      "화자 분리 수정: 짧은 쉼으로 빠르게 주고받는 대화도 두 사람으로 나눠 인식합니다.",
+      "첫 발화자 선택 추가: 학생이 먼저 말하는 녹음은 학생으로 시작할 수 있습니다(기본값 학생).",
+    ],
+    en: [
+      "Faster transcription: a lighter default model (Accurate still selectable), pauses between turns are removed before transcribing, and the model starts loading when the page opens.",
+      "Speaker fix: quick turn-taking with short pauses is now separated into two speakers.",
+      "First-speaker choice: recordings where the student speaks first can start as Student (the new default).",
+    ],
+  },
   {
     version: "1.1.1",
     ko: [

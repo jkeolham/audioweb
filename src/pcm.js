@@ -49,7 +49,9 @@ export function splitTurns(x, rate, { threshold, minSilenceMs = 500, minTurnMs =
   return turns;
 }
 
-export const labelTurns = (n) => Array.from({ length: n }, (_, i) => (i % 2 ? "학생" : "강사"));
+export const otherSpeaker = (s) => (s === "강사" ? "학생" : "강사");
+export const labelTurns = (n, first = "강사") =>
+  Array.from({ length: n }, (_, i) => (i % 2 ? otherSpeaker(first) : first));
 export const invertLabels = (l) => l.map((s) => (s === "강사" ? "학생" : "강사"));
 
 export function isBeepTone(samples, rate, { minFreq = 300, maxFreq = 3500, maxCv = 0.18 } = {}) {
@@ -239,74 +241,243 @@ export function speakerFeature(x, rate, turn) {
 
 const dist = (a, b) => Math.sqrt(a.reduce((s, v, i) => s + (v - b[i]) ** 2, 0));
 
-export function assignSpeakers(x, rate, turns) {
-  const fallback = { labels: labelTurns(turns.length), method: "alternate", separation: 0 };
+export function assignSpeakers(x, rate, turns, { firstSpeaker = "강사" } = {}) {
+  const fallback = { labels: labelTurns(turns.length, firstSpeaker), method: "alternate", separation: 0 };
   if (turns.length < 2) return fallback;
   const feats = turns.map((t) => speakerFeature(x, rate, t));
-  if (feats.some((f) => !f)) return fallback;
+  // A turn too short for a voiceprint (a back-channel "yeah") must not
+  // disable voice labelling for the whole file: cluster the turns that
+  // have features and let the rest inherit a neighbour's label below.
+  const valid = feats.map((f, i) => (f ? i : -1)).filter((i) => i >= 0);
+  if (valid.length < 2) return fallback;
   const weights = turns.map((t) => Math.min(3, Math.sqrt(Math.max(0.1, (t.end - t.start) / rate))));
-  // Seed: first turn (instructor) and the turn that sounds least like it.
-  let seedB = 1, seedDist = -1;
-  feats.forEach((f, i) => { const d = dist(f, feats[0]); if (i && d > seedDist) { seedDist = d; seedB = i; } });
-  let centroids = [feats[0], feats[seedB]];
-  let assign = new Array(turns.length).fill(0);
-  for (let iter = 0; iter < 16; iter++) {
-    const next = feats.map((f) => (dist(f, centroids[0]) <= dist(f, centroids[1]) ? 0 : 1));
-    const changed = next.some((v, i) => v !== assign[i]);
-    assign = next;
-    centroids = [0, 1].map((c) => {
-      const members = feats.filter((_, i) => assign[i] === c);
-      if (!members.length) return centroids[c];
-      return feats[0].map((_, d) => {
-        let sum = 0, w = 0;
-        feats.forEach((f, i) => { if (assign[i] === c) { sum += f[d] * weights[i]; w += weights[i]; } });
-        return sum / w;
+
+  const kmeans = (seedA, seedB) => {
+    let centroids = [feats[seedA], feats[seedB]];
+    let assign = new Map(valid.map((i) => [i, 0]));
+    for (let iter = 0; iter < 24; iter++) {
+      const next = new Map(valid.map((i) => [i, dist(feats[i], centroids[0]) <= dist(feats[i], centroids[1]) ? 0 : 1]));
+      const changed = valid.some((i) => next.get(i) !== assign.get(i));
+      assign = next;
+      centroids = [0, 1].map((c) => {
+        const members = valid.filter((i) => assign.get(i) === c);
+        if (!members.length) return centroids[c];
+        return feats[valid[0]].map((_, d) => {
+          let sum = 0, w = 0;
+          for (const i of members) { sum += feats[i][d] * weights[i]; w += weights[i]; }
+          return sum / w;
+        });
       });
-    });
-    if (!changed) break;
-  }
-  const separation = dist(centroids[0], centroids[1]);
-  const durations = [0, 0];
-  turns.forEach((t, i) => { durations[assign[i]] += t.end - t.start; });
-  const minorityShare = Math.min(...durations) / Math.max(1, durations[0] + durations[1]);
-  // Not separable, or one "speaker" is a lone noise blip: keep alternating.
-  if (separation < 0.65 || minorityShare < 0.04) return { ...fallback, separation };
-  // Smooth very short, ambiguous turns between two turns of one speaker.
-  for (let i = 1; i + 1 < turns.length; i++) {
-    const dur = (turns[i].end - turns[i].start) / rate;
-    if (dur >= 0.6 || assign[i - 1] !== assign[i + 1] || assign[i] === assign[i - 1]) continue;
-    const d0 = dist(feats[i], centroids[assign[i]]), d1 = dist(feats[i], centroids[assign[i - 1]]);
-    if (d1 < d0 * 1.15) assign[i] = assign[i - 1];
-  }
-  const instructorCluster = assign[0];
-  return {
-    labels: assign.map((c) => (c === instructorCluster ? "강사" : "학생")),
-    method: "voice",
-    separation,
+      if (!changed) break;
+    }
+    let inertia = 0, wsum = 0;
+    const durations = [0, 0];
+    for (const i of valid) {
+      inertia += weights[i] * dist(feats[i], centroids[assign.get(i)]) ** 2;
+      wsum += weights[i];
+      durations[assign.get(i)] += turns[i].end - turns[i].start;
+    }
+    return {
+      assign, centroids,
+      within: Math.sqrt(inertia / Math.max(1e-9, wsum)),
+      separation: dist(centroids[0], centroids[1]),
+      minorityShare: Math.min(...durations) / Math.max(1, durations[0] + durations[1]),
+    };
   };
+
+  // Seed candidates: the first turn against its farthest / a mid-distance
+  // turn, and the most-distant pair among a sample.  A single farthest
+  // seed can be a noise outlier, which used to collapse the clustering
+  // onto one real speaker plus the blip (and then fall back entirely).
+  const first = valid[0];
+  const byDistFromFirst = [...valid].sort((a, b) => dist(feats[b], feats[first]) - dist(feats[a], feats[first]));
+  const sample = valid.filter((_, k) => k % Math.max(1, Math.floor(valid.length / 40)) === 0).slice(0, 40);
+  let farPair = [first, byDistFromFirst[0]], farDist = -1;
+  for (const a of sample) for (const b of sample) {
+    const d = dist(feats[a], feats[b]);
+    if (d > farDist) { farDist = d; farPair = [a, b]; }
+  }
+  const seedPairs = [
+    [first, byDistFromFirst[0]],
+    farPair,
+    [first, byDistFromFirst[Math.floor(byDistFromFirst.length / 2)]],
+  ].filter(([a, b]) => a !== b);
+  const runs = seedPairs.map(([a, b]) => kmeans(a, b)).filter((r) => r.minorityShare >= 0.04);
+  if (!runs.length) return fallback;
+  runs.sort((a, b) => a.within - b.within);
+  const best = runs[0];
+  const { assign, centroids, separation, within } = best;
+  // Accept when the voices are clearly apart in absolute terms, or when
+  // they are consistently apart relative to how much each voice varies
+  // turn to turn (two similar voices on a phone line).
+  if (!(separation >= 0.5 || (separation >= 0.3 && separation >= 2 * within))) {
+    return { ...fallback, separation };
+  }
+  // Smooth very short, ambiguous turns between two turns of one speaker.
+  for (let k = 1; k + 1 < valid.length; k++) {
+    const i = valid[k], prev = valid[k - 1], next = valid[k + 1];
+    const dur = (turns[i].end - turns[i].start) / rate;
+    if (dur >= 0.6 || assign.get(prev) !== assign.get(next) || assign.get(i) === assign.get(prev)) continue;
+    const d0 = dist(feats[i], centroids[assign.get(i)]), d1 = dist(feats[i], centroids[assign.get(prev)]);
+    if (d1 < d0 * 1.15) assign.set(i, assign.get(prev));
+  }
+  const firstCluster = assign.get(first);
+  const labels = turns.map((_, i) => {
+    if (assign.has(i)) return assign.get(i) === firstCluster ? firstSpeaker : otherSpeaker(firstSpeaker);
+    // No voiceprint: inherit the nearest labelled neighbour.
+    for (let d = 1; d < turns.length; d++) {
+      if (assign.has(i - d)) return assign.get(i - d) === firstCluster ? firstSpeaker : otherSpeaker(firstSpeaker);
+      if (assign.has(i + d)) return assign.get(i + d) === firstCluster ? firstSpeaker : otherSpeaker(firstSpeaker);
+    }
+    return firstSpeaker;
+  });
+  return { labels, method: "voice", separation };
 }
+
+// ---------------------------------------------------------------------------
+// Turn refinement + diarization orchestration.
+//
+// splitTurns needs a 500 ms pause to end a turn, but phone-English
+// turn-taking is often quicker than that, so a whole conversation could
+// merge into ONE turn and be labelled as a single speaker.  Refine long
+// turns at shorter silence valleys (>=120 ms), label the pieces by voice,
+// then merge consecutive pieces of the same speaker back together.  If
+// the voices are not separable we keep the original coarse turns with
+// alternating labels, exactly as before.
+// ---------------------------------------------------------------------------
+
+export function refineTurns(x, rate, turns, { minValleyMs = 120, minPieceMs = 500, maxPieceMs = 14000 } = {}) {
+  const win = Math.floor(rate * 0.02);
+  const peaks = [];
+  for (let w = 0; w * win < x.length; w++) {
+    let peak = 0;
+    for (let i = w * win, e = Math.min(i + win, x.length); i < e; i++) peak = Math.max(peak, Math.abs(x[i]));
+    peaks.push(peak);
+  }
+  const thr = adaptiveThreshold(peaks);
+  const minValley = Math.ceil(minValleyMs / 20);
+  const minPiece = Math.floor((minPieceMs / 1000) * rate);
+  const out = [];
+  for (const turn of turns) {
+    if ((turn.end - turn.start) / rate < 3.5) { out.push(turn); continue; }
+    // Silence valleys strictly inside the turn.
+    const cuts = [];
+    let runStart = -1;
+    const w0 = Math.floor(turn.start / win), w1 = Math.ceil(turn.end / win);
+    for (let w = w0; w <= w1; w++) {
+      const silent = w < peaks.length && peaks[w] < thr;
+      if (silent && runStart < 0) runStart = w;
+      if (!silent && runStart >= 0) {
+        if (w - runStart >= minValley) cuts.push(Math.floor(((runStart + w) / 2) * win));
+        runStart = -1;
+      }
+    }
+    let pieces = [];
+    let start = turn.start;
+    for (const cut of cuts) {
+      if (cut - start >= minPiece && turn.end - cut >= minPiece) {
+        pieces.push({ start, end: cut });
+        start = cut;
+      }
+    }
+    pieces.push({ start, end: turn.end });
+    // Cap very long pieces (one speaker monologuing, or no valley at
+    // all) at the quietest window near each maxPiece boundary so ASR
+    // jobs and voiceprints stay bounded.
+    const capped = [];
+    for (const piece of pieces) {
+      let s = piece.start;
+      while ((piece.end - s) / rate > maxPieceMs / 1000) {
+        const target = s + Math.floor((maxPieceMs / 1000) * rate);
+        const lo = Math.max(s + minPiece, target - 2 * rate);
+        const hi = Math.min(piece.end - minPiece, target + 2 * rate);
+        let bestW = Math.floor(target / win), bestPeak = Infinity;
+        for (let w = Math.floor(lo / win); w * win < hi; w++) {
+          if (peaks[w] < bestPeak) { bestPeak = peaks[w]; bestW = w; }
+        }
+        const cut = Math.min(hi, Math.max(lo, bestW * win));
+        capped.push({ start: s, end: cut });
+        s = cut;
+      }
+      capped.push({ start: s, end: piece.end });
+    }
+    out.push(...capped);
+  }
+  return out;
+}
+
+export function mergeSameSpeaker(turns, labels, rate, { maxGapMs = 2000 } = {}) {
+  const outTurns = [], outLabels = [];
+  turns.forEach((t, i) => {
+    const prev = outTurns[outTurns.length - 1];
+    if (prev && outLabels[outLabels.length - 1] === labels[i] &&
+        ((t.start - prev.end) / rate) * 1000 <= maxGapMs) {
+      prev.end = t.end;
+    } else {
+      outTurns.push({ ...t });
+      outLabels.push(labels[i]);
+    }
+  });
+  return { turns: outTurns, labels: outLabels };
+}
+
+export function diarizeTurns(x, rate, turns, { firstSpeaker = "강사" } = {}) {
+  const refined = refineTurns(x, rate, turns);
+  const a = assignSpeakers(x, rate, refined, { firstSpeaker });
+  if (a.method !== "voice") {
+    return { turns, labels: labelTurns(turns.length, firstSpeaker), method: a.method, separation: a.separation };
+  }
+  const merged = mergeSameSpeaker(refined, a.labels, rate);
+  return { ...merged, method: a.method, separation: a.separation };
+}
+
 
 // ---------------------------------------------------------------------------
 // Pack consecutive turns into one ASR job.  Whisper pads every call to a
 // 30 s window, so transcribing many short phone-English turns one by one
-// wastes most of the compute.  A packed job (<=28 s span) is transcribed
-// once with segment timestamps and the text is mapped back to its turns.
-// ---------------------------------------------------------------------------
+// wastes most of the compute.  A packed job is transcribed once with
+// segment timestamps and the text is mapped back to its turns.
+//
+// The packed audio is the turns concatenated with a short silence
+// between them (buildPackedSegment), NOT the original span: the pauses
+// between turns (often seconds of thinking time) used to be fed to the
+// model as well, so a 28 s job could be half silence.  Packing is
+// therefore budgeted by speech duration, not wall-clock span.
 
-export function packTurns(turns, rate, { maxSpanSec = 28, maxGapSec = 4 } = {}) {
+export function packTurns(turns, rate, { maxSpeechSec = 28, gapSec = 0.25 } = {}) {
   const jobs = [];
   turns.forEach((t, i) => {
+    const dur = (t.end - t.start) / rate;
     const job = jobs[jobs.length - 1];
-    const span = job ? (t.end - turns[job.indices[0]].start) / rate : Infinity;
-    const gap = job ? (t.start - turns[job.indices[job.indices.length - 1]].end) / rate : Infinity;
-    if (job && span <= maxSpanSec && gap <= maxGapSec) {
+    if (job && job.speechSec + gapSec + dur <= maxSpeechSec) {
       job.indices.push(i);
       job.end = t.end;
+      job.speechSec += gapSec + dur;
     } else {
-      jobs.push({ start: t.start, end: t.end, indices: [i] });
+      jobs.push({ start: t.start, end: t.end, indices: [i], speechSec: dur });
     }
   });
   return jobs;
+}
+
+// Concatenate a job's turns with gapSec of silence between them.
+// Returns the segment plus virtual turn ranges (indexed by the original
+// turn index) in segment coordinates, for assignChunksToTurns.
+export function buildPackedSegment(pcm, turns, indices, rate, { gapSec = 0.25 } = {}) {
+  const gap = Math.floor(gapSec * rate);
+  const total = indices.reduce((s, i) => s + (turns[i].end - turns[i].start), 0) +
+    gap * Math.max(0, indices.length - 1);
+  const seg = new Float32Array(total);
+  const virtual = [];
+  let pos = 0;
+  indices.forEach((i, k) => {
+    if (k) pos += gap;
+    const t = turns[i];
+    seg.set(pcm.subarray(t.start, t.end), pos);
+    virtual[i] = { start: pos, end: pos + (t.end - t.start) };
+    pos += t.end - t.start;
+  });
+  return { seg, virtual };
 }
 
 // Map timestamped ASR chunks (seconds, relative to the job start) back to

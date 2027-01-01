@@ -20,14 +20,28 @@
       <span id="file-name" class="file-name dim">선택된 파일 없음</span>
       <input id="file" type="file" accept="audio/*,.mp3" style="position:absolute;width:1px;height:1px;opacity:0;overflow:hidden;clip:rect(0,0,0,0)">
     </div>
-    <div class="row" style="margin:8px 0 12px 0">
+    <div class="row" style="margin:8px 0 12px 0;flex-wrap:wrap;gap:8px 16px">
       <label class="dim" style="cursor:pointer;display:inline-flex;align-items:center;gap:6px">
         <input id="skip-beep" type="checkbox" checked style="width:auto;cursor:pointer">
         <span id="skip-beep-label">초반 비프음 스킵</span>
       </label>
+      <label class="dim" style="display:inline-flex;align-items:center;gap:6px">
+        <span id="first-speaker-label">첫 발화자</span>
+        <select id="first-speaker" style="width:auto;padding:6px 8px">
+          <option value="학생" selected>학생</option>
+          <option value="강사">강사</option>
+        </select>
+      </label>
+      <label class="dim" style="display:inline-flex;align-items:center;gap:6px">
+        <span id="quality-label">인식</span>
+        <select id="quality" style="width:auto;padding:6px 8px">
+          <option value="fast" selected>속도 우선</option>
+          <option value="accurate">정확도 우선</option>
+        </select>
+      </label>
     </div>
     <progress id="bar" value="0" max="1" hidden></progress>
-    <p id="status" class="dim">전화영어 mp3(영어, 1:1)를 선택하세요. 먼저 거는 쪽(첫 발화)을 강사로 간주합니다.</p>
+    <p id="status" class="dim">전화영어 mp3(영어, 1:1)를 선택하세요. 첫 발화자가 누구인지 아래에서 고를 수 있습니다.</p>
     <div id="tools" class="row" hidden>
       <button id="flip" class="ghost">라벨 전체 반전</button>
       <button id="save">저장</button>

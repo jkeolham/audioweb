@@ -216,7 +216,7 @@ test("assignSpeakers falls back to alternating for identical voices", () => {
   assert.deepEqual(labels, ["강사", "학생", "강사"]);
 });
 
-test("packTurns packs short turns and splits on span/gap", () => {
+test("packTurns budgets by speech, not wall-clock span", () => {
   const r = 16000;
   const turns = [
     { start: 0, end: 2 * r }, { start: 3 * r, end: 5 * r },
@@ -224,7 +224,9 @@ test("packTurns packs short turns and splits on span/gap", () => {
     { start: 43 * r, end: 75 * r }, { start: 76 * r, end: 78 * r },
   ];
   const jobs = packTurns(turns, r);
-  assert.deepEqual(jobs.map((j) => j.indices), [[0, 1, 2], [3], [4], [5]]);
+  // The long pause before turn 3 no longer wastes a job: pauses are
+  // removed from the packed audio, so only speech duration counts.
+  assert.deepEqual(jobs.map((j) => j.indices), [[0, 1, 2, 3], [4], [5]]);
 });
 
 test("assignChunksToTurns splits a boundary-spanning chunk by overlap", () => {
@@ -256,4 +258,74 @@ test("resolveLang keeps the saved choice, else follows the browser", () => {
   assert.equal(resolveLang(null, "en-US"), "en");
   assert.equal(resolveLang(null, "ko-KR"), "ko");
   assert.equal(resolveLang("fr", ""), "ko");
+});
+
+// --- v1.2.0: quick turn-taking diarization, first speaker, packed audio ---
+import { diarizeTurns, refineTurns, buildPackedSegment } from "../src/pcm.js";
+
+test("diarizeTurns separates quick turn-taking merged into one coarse turn", () => {
+  const r = 16000;
+  const S = (sec, seed) => voice(sec, r, 212, [820, 1450, 2850]);
+  const T = (sec, seed) => voice(sec, r, 186, [660, 1180, 2600]);
+  // Student speaks first; 0.3 s pauses are below splitTurns' 500 ms
+  // silence, so the coarse split is a single turn (the reported bug:
+  // the whole dialogue recognised as one person, labelled instructor).
+  const x = cat(silence(0.4, r), S(2.5), silence(0.3, r), T(4), silence(0.3, r),
+    S(3), silence(0.3, r), T(3.5), silence(0.3, r), S(2), silence(0.3, r), T(4.5));
+  const coarse = splitTurns(x, r);
+  assert.equal(coarse.length, 1);
+  const d = diarizeTurns(x, r, coarse, { firstSpeaker: "학생" });
+  assert.equal(d.method, "voice");
+  assert.deepEqual(d.labels, ["학생", "강사", "학생", "강사", "학생", "강사"]);
+  assert.equal(d.turns.length, 6);
+});
+
+test("diarizeTurns honours firstSpeaker=instructor", () => {
+  const r = 16000;
+  const A = () => voice(2, r, 110, [500, 1000, 2500]);
+  const B = () => voice(2, r, 220, [900, 1800, 3200]);
+  const x = cat(A(), silence(0.8, r), B(), silence(0.8, r), A());
+  const d = diarizeTurns(x, r, splitTurns(x, r), { firstSpeaker: "강사" });
+  assert.deepEqual(d.labels, ["강사", "학생", "강사"]);
+});
+
+test("assignSpeakers tolerates a turn too short for a voiceprint", () => {
+  const r = 16000;
+  const A = () => voice(2, r, 110, [500, 1000, 2500]);
+  const B = () => voice(2, r, 220, [900, 1800, 3200]);
+  const x = cat(A(), silence(0.8, r), B(), silence(0.8, r), tone(0.06, r, 900), silence(0.8, r), A());
+  const turns = splitTurns(x, r, { minTurnMs: 50 });
+  const { labels, method } = assignSpeakers(x, r, turns, { firstSpeaker: "학생" });
+  assert.equal(method, "voice");
+  assert.equal(labels[0], "학생");
+  assert.equal(labels[1], "강사");
+  assert.equal(labels[labels.length - 1], "학생");
+});
+
+test("refineTurns caps a long monologue piece", () => {
+  const r = 16000;
+  const x = voice(40, r, 150, [700, 1300, 2700]);
+  const pieces = refineTurns(x, r, [{ start: 0, end: x.length }]);
+  assert.ok(pieces.length >= 3);
+  for (const piece of pieces) assert.ok((piece.end - piece.start) / r <= 16.5);
+});
+
+test("buildPackedSegment removes inter-turn pauses and maps ranges", () => {
+  const r = 16000;
+  const pcm = new Float32Array(20 * r).fill(0.5);
+  const turns = [{ start: 0, end: 2 * r }, { start: 10 * r, end: 13 * r }];
+  const { seg, virtual } = buildPackedSegment(pcm, turns, [0, 1], r);
+  assert.equal(seg.length, Math.floor(5.25 * r));
+  assert.deepEqual(virtual[0], { start: 0, end: 2 * r });
+  assert.deepEqual(virtual[1], { start: Math.floor(2.25 * r), end: Math.floor(5.25 * r) });
+  // Chunks in segment coordinates land on the right turns.
+  const texts = assignChunksToTurns(
+    [{ timestamp: [0.1, 1.9], text: "hello" }, { timestamp: [2.4, 5.1], text: "hi there" }],
+    virtual, [0, 1], r, 0);
+  assert.equal(texts.get(0), "hello");
+  assert.equal(texts.get(1), "hi there");
+});
+
+test("labelTurns can start with the student", () => {
+  assert.deepEqual(labelTurns(3, "학생"), ["학생", "강사", "학생"]);
 });

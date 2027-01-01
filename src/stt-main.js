@@ -1,4 +1,4 @@
-import { splitTurns, assignSpeakers, invertLabels, filterIntroBeep } from "./pcm.js";
+import { splitTurns, diarizeTurns, invertLabels, filterIntroBeep } from "./pcm.js";
 import { initChangelog } from "./changelog.js";
 import { serialize, parse, fmtTime, parseStoredList } from "./transcript.js";
 import { initLangButton, t, getLang } from "./i18n.js";
@@ -56,6 +56,12 @@ function updateTexts(lang) {
   if ($("txt")) $("txt").textContent = t("downloadTxt", lang);
   if ($("history-title")) $("history-title").textContent = t("savedHistory", lang);
   if ($("skip-beep-label")) $("skip-beep-label").textContent = t("skipBeep", lang);
+  if ($("first-speaker-label")) $("first-speaker-label").textContent = t("firstSpeaker", lang);
+  if ($("quality-label")) $("quality-label").textContent = t("quality", lang);
+  const fs = $("first-speaker");
+  if (fs) [...fs.options].forEach((o) => (o.textContent = getSpeakerLabel(o.value, lang)));
+  const q = $("quality");
+  if (q) [...q.options].forEach((o) => (o.textContent = t(o.value === "accurate" ? "qualityAccurate" : "qualityFast", lang)));
 
   updateFilePickerUI(lang);
   updateStatusText(lang);
@@ -66,6 +72,8 @@ function updateTexts(lang) {
 function setFilePickerDisabled(disabled) {
   if ($("file")) $("file").disabled = disabled;
   if ($("skip-beep")) $("skip-beep").disabled = disabled;
+  if ($("first-speaker")) $("first-speaker").disabled = disabled;
+  if ($("quality")) $("quality").disabled = disabled;
   const picker = $("file-picker");
   if (picker) picker.classList.toggle("disabled", disabled);
 }
@@ -85,11 +93,34 @@ function updateFilePickerUI(lang) {
   }
 }
 
+const firstSpeaker = () => ($("first-speaker")?.value === "강사" ? "강사" : "학생");
+const quality = () => ($("quality")?.value === "accurate" ? "accurate" : "fast");
+try {
+  const savedFirst = localStorage.getItem("audioweb_first_speaker");
+  if (savedFirst === "강사" || savedFirst === "학생") $("first-speaker").value = savedFirst;
+  const savedQuality = localStorage.getItem("audioweb_stt_quality");
+  if (savedQuality === "fast" || savedQuality === "accurate") $("quality").value = savedQuality;
+} catch { /* private mode etc.: defaults (student first, fast) apply */ }
+$("first-speaker").onchange = (e) => { try { localStorage.setItem("audioweb_first_speaker", e.target.value); } catch {} };
+$("quality").onchange = (e) => {
+  try { localStorage.setItem("audioweb_stt_quality", e.target.value); } catch {}
+  if (!worker) newWorker();
+  worker.postMessage({ type: "warm", quality: quality() });
+};
+
 function newWorker() {
   worker = new Worker(new URL("./stt-worker.js", import.meta.url), { type: "module" });
   worker.onmessage = ({ data: m }) => {
     const lang = currentLang;
-    if (m.type === "status") {
+    if (m.type === "device") {
+      // Model warm-up finished before a file was picked: back to idle
+      // instead of leaving "model download 100%" on screen.
+      if (lastStatusType === "loading" || lastStatusType === "dl") {
+        lastStatusType = "idle";
+        document.getElementById("bar").hidden = true;
+        updateStatusText(lang);
+      }
+    } else if (m.type === "status") {
       lastStatusType = "loading";
       updateStatusText(lang);
     } else if (m.type === "dl") {
@@ -273,7 +304,11 @@ $("file").onchange = async (e) => {
       e.target.value = "";
       return;
     }
-    const who = assignSpeakers(mono, RATE, ranges).labels;
+    // Refine merged turns at short pauses, label by voice, merge back:
+    // quick turn-taking used to collapse the dialogue into one speaker.
+    const diarized = diarizeTurns(mono, RATE, ranges, { firstSpeaker: firstSpeaker() });
+    ranges = diarized.turns;
+    const who = diarized.labels;
     turns = ranges.map((r, i) => ({
       startMs: Math.round((r.start / RATE) * 1000),
       endMs: Math.round((r.end / RATE) * 1000),
@@ -284,7 +319,8 @@ $("file").onchange = async (e) => {
     // Transfer mono.buffer (zero-copy): mono is detached here and never
     // reused on this side. Playback uses the separate `audio` buffer, and
     // a retry re-decodes from the re-selected file.
-    worker.postMessage({ pcm: mono, turns: ranges }, [mono.buffer]);
+    if (!worker) newWorker();
+    worker.postMessage({ pcm: mono, turns: ranges, quality: quality() }, [mono.buffer]);
   } catch (err) {
     lastStatusType = "file_error";
     lastStatusData = { msg: err.message ?? err };
@@ -298,5 +334,9 @@ initLangButton("lang-btn", updateTexts);
 initChangelog();
 $("file-picker")?.addEventListener("pointerdown", () => {
   if (!worker) newWorker();
-  worker.postMessage({ type: "warm" });
+  worker.postMessage({ type: "warm", quality: quality() });
 });
+// Start loading the model as soon as the page opens, not after the file
+// is picked: the download then overlaps with choosing the file.
+if (!worker) newWorker();
+worker.postMessage({ type: "warm", quality: quality() });
