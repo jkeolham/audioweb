@@ -1,9 +1,22 @@
 import { getLang, t } from "./i18n.js";
 
-export const APP_VERSION = "1.1.0";
+export const APP_VERSION = "1.1.1";
 
 // Newest first.  Keep entries short and user-facing; both languages.
 export const CHANGELOG = [
+  {
+    version: "1.1.1",
+    ko: [
+      "원래 테마로 복원: 상단 바를 기존 모습으로 되돌리고 변경사항은 하단 링크로 옮겼습니다.",
+      "언어 표시 수정: 저장한 언어를 따르고, 처음에는 브라우저 언어로 표시합니다.",
+      "파일을 고르기 전에는 저장·다운로드 버튼이 보이지 않게 고쳤습니다.",
+    ],
+    en: [
+      "Restored the original theme: the top bar is back to its previous layout and the changelog moved to a footer link.",
+      "Fixed language display: your saved language is kept, and the first visit follows the browser language.",
+      "Save/download buttons no longer show before a file is chosen.",
+    ],
+  },
   {
     version: "1.1.0",
     ko: [
@@ -48,15 +61,16 @@ export const CHANGELOG = [
   },
 ];
 
-// Adds a "변경사항 vX.Y.Z" button to the top bar and a modal listing the
-// changelog.  Display-only: it never touches the page's main controls.
+// Adds a quiet "변경사항 vX.Y.Z" link at the foot of the page and a modal
+// listing the changelog.  Display-only, and kept out of the top bar so the
+// original header (back link + language toggle) stays as it was.
 export function initChangelog() {
-  const bar = document.querySelector(".top-bar");
-  if (!bar || document.getElementById("changelog-btn")) return;
+  const main = document.querySelector("main");
+  if (!main || document.getElementById("changelog-btn")) return;
   const btn = document.createElement("button");
   btn.id = "changelog-btn";
   btn.type = "button";
-  btn.className = "lang-btn";
+  btn.className = "changelog-link";
   const dialog = document.createElement("dialog");
   dialog.id = "changelog-dialog";
   dialog.className = "changelog";
@@ -93,6 +107,9 @@ export function initChangelog() {
   // Re-label when the language toggle flips (it rewrites its own text).
   document.getElementById("lang-btn")?.addEventListener("click", () => setTimeout(render, 0));
   render();
-  bar.insertBefore(btn, document.getElementById("lang-btn"));
+  const foot = document.createElement("p");
+  foot.className = "changelog-foot";
+  foot.append(btn);
+  main.append(foot);
   document.body.append(dialog);
 }

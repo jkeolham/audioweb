@@ -35,4 +35,7 @@ dialog.changelog::backdrop { background:rgba(0,0,0,.6); }
 dialog.changelog h3 { margin:16px 0 6px; font-size:15px; color:var(--green); }
 dialog.changelog ul { margin:0; padding-left:18px; color:var(--dim); font-size:14px; }
 dialog.changelog li { margin:4px 0; }
-.top-bar { gap:8px; flex-wrap:wrap; }
+[hidden] { display:none !important; }
+.changelog-foot { margin:36px 0 0; text-align:center; }
+button.changelog-link { background:none; color:var(--dim); font-size:13px; font-weight:600; padding:6px 10px; }
+button.changelog-link:hover { color:var(--green); }

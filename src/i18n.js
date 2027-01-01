@@ -137,12 +137,15 @@ export const translations = {
   },
 };
 
+export function resolveLang(saved, navLang) {
+  if (saved === "ko" || saved === "en") return saved;
+  return String(navLang ?? "").toLowerCase().startsWith("en") ? "en" : "ko";
+}
+
 export function getLang() {
-  if (typeof localStorage !== "undefined") {
-    const saved = localStorage.getItem(STORAGE_KEY);
-    if (saved === "ko" || saved === "en") return saved;
-  }
-  return "ko";
+  const saved = typeof localStorage !== "undefined" ? localStorage.getItem(STORAGE_KEY) : null;
+  const nav = typeof navigator !== "undefined" ? navigator.language : "";
+  return resolveLang(saved, nav);
 }
 
 export function setLang(lang) {

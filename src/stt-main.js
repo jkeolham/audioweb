@@ -198,7 +198,7 @@ function renderHistory() {
     const r = document.createElement("div");
     r.className = "row";
     r.innerHTML = `<span style="flex:1"></span><button class="ghost open" type="button"></button><button class="ghost del" type="button"></button>`;
-    r.firstChild.textContent = `${h.name} · ${new Date(h.at).toLocaleString()}`;
+    r.firstChild.textContent = `${h.name} · ${new Date(h.at).toLocaleString(lang === "en" ? "en-US" : "ko-KR")}`;
     const openBtn = r.querySelector(".open");
     const delBtn = r.querySelector(".del");
     openBtn.textContent = t("open", lang);

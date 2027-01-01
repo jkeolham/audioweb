@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { resample, splitTurns, labelTurns, invertLabels, floatToInt16, filterIntroBeep, isBeepTone } from "../src/pcm.js";
 import { serialize, parse, fmtTime } from "../src/transcript.js";
-import { t, translations, getLang, setLang, toggleLang } from "../src/i18n.js";
+import { t, translations, getLang, setLang, toggleLang, resolveLang } from "../src/i18n.js";
 
 const tone = (sec, rate, freq = 1000, amp = 0.5) =>
   Float32Array.from({ length: Math.floor(sec * rate) }, (_, i) => amp * Math.sin((2 * Math.PI * freq * i) / rate));
@@ -248,4 +248,12 @@ test("changelog lists the current version first, both languages", () => {
   const versions = CHANGELOG.map((e) => e.version);
   assert.deepEqual(versions, [...versions].sort().reverse());
   assert.ok(t("changelog", "ko") && t("changelog", "en"));
+});
+
+test("resolveLang keeps the saved choice, else follows the browser", () => {
+  assert.equal(resolveLang("en", "ko-KR"), "en");
+  assert.equal(resolveLang("ko", "en-US"), "ko");
+  assert.equal(resolveLang(null, "en-US"), "en");
+  assert.equal(resolveLang(null, "ko-KR"), "ko");
+  assert.equal(resolveLang("fr", ""), "ko");
 });
