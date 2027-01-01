@@ -1,4 +1,5 @@
-import { splitTurns, labelTurns, invertLabels, filterIntroBeep } from "./pcm.js";
+import { splitTurns, assignSpeakers, invertLabels, filterIntroBeep } from "./pcm.js";
+import { initChangelog } from "./changelog.js";
 import { serialize, parse, fmtTime, parseStoredList } from "./transcript.js";
 import { initLangButton, t, getLang } from "./i18n.js";
 
@@ -272,7 +273,7 @@ $("file").onchange = async (e) => {
       e.target.value = "";
       return;
     }
-    const who = labelTurns(ranges.length);
+    const who = assignSpeakers(mono, RATE, ranges).labels;
     turns = ranges.map((r, i) => ({
       startMs: Math.round((r.start / RATE) * 1000),
       endMs: Math.round((r.end / RATE) * 1000),
@@ -280,7 +281,6 @@ $("file").onchange = async (e) => {
       text: "",
     }));
     render();
-    if (!worker) newWorker();
     // Transfer mono.buffer (zero-copy): mono is detached here and never
     // reused on this side. Playback uses the separate `audio` buffer, and
     // a retry re-decodes from the re-selected file.
@@ -295,3 +295,8 @@ $("file").onchange = async (e) => {
 };
 
 initLangButton("lang-btn", updateTexts);
+initChangelog();
+$("file-picker")?.addEventListener("pointerdown", () => {
+  if (!worker) newWorker();
+  worker.postMessage({ type: "warm" });
+});

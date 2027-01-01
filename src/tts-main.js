@@ -1,4 +1,5 @@
 import { initLangButton, t, getLang } from "./i18n.js";
+import { initChangelog } from "./changelog.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -192,3 +193,4 @@ $("go").onclick = () => {
 };
 
 initLangButton("lang-btn", updateTexts);
+initChangelog();

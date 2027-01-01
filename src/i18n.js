@@ -4,6 +4,10 @@ export const translations = {
   ko: {
     appName: "AudioWeb",
     langToggle: "🌐 English",
+    changelog: "변경사항",
+    changelogTitle: "버전별 변경사항",
+    currentVersion: "현재 버전",
+    close: "닫기",
     backLink: "← AudioWeb",
 
     // index.html
@@ -67,6 +71,10 @@ export const translations = {
   en: {
     appName: "AudioWeb",
     langToggle: "🌐 한국어",
+    changelog: "Changelog",
+    changelogTitle: "Version changelog",
+    currentVersion: "current",
+    close: "Close",
     backLink: "← AudioWeb",
 
     // index.html

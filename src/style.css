@@ -29,3 +29,10 @@ progress { width:100%; accent-color:var(--green); }
 audio { width:100%; margin-top:12px; }
 .cards { display:grid; gap:12px; margin-top:24px; } .cards a { background:var(--surface); padding:20px; border-radius:12px; color:#fff; text-decoration:none; }
 .cards b { color:var(--green); display:block; font-size:18px; }
+
+dialog.changelog { background:var(--surface); color:#fff; border:1px solid var(--raised); border-radius:14px; max-width:min(560px,92vw); max-height:82dvh; overflow:auto; padding:18px 20px; }
+dialog.changelog::backdrop { background:rgba(0,0,0,.6); }
+dialog.changelog h3 { margin:16px 0 6px; font-size:15px; color:var(--green); }
+dialog.changelog ul { margin:0; padding-left:18px; color:var(--dim); font-size:14px; }
+dialog.changelog li { margin:4px 0; }
+.top-bar { gap:8px; flex-wrap:wrap; }

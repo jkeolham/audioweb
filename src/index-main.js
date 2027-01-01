@@ -1,4 +1,5 @@
 import { initLangButton, t } from "./i18n.js";
+import { initChangelog } from "./changelog.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -17,3 +18,4 @@ function updateTexts(lang) {
 }
 
 initLangButton("lang-btn", updateTexts);
+initChangelog();

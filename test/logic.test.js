@@ -177,3 +177,75 @@ test("adaptiveThreshold clamps for silence and all-speech", () => {
   assert.equal(adaptiveThreshold([0, 0, 0]), 0.004);
   assert.ok(adaptiveThreshold([0.5, 0.5, 0.5]) <= 0.1);
 });
+
+
+// --- v1.1.0: voice speaker labels, packed ASR jobs, changelog ---
+import { assignSpeakers, packTurns, assignChunksToTurns } from "../src/pcm.js";
+import { APP_VERSION, CHANGELOG } from "../src/changelog.js";
+
+// Two synthetic voices: low pitch/dark formants vs high pitch/bright formants.
+const voice = (sec, rate, f0, formants) =>
+  Float32Array.from({ length: Math.floor(sec * rate) }, (_, i) => {
+    const t = i / rate;
+    const vib = 1 + 0.01 * Math.sin(2 * Math.PI * 5 * t);
+    let v = 0.35 * Math.sin(2 * Math.PI * f0 * vib * t) + 0.18 * Math.sin(2 * Math.PI * 2 * f0 * vib * t);
+    formants.forEach((f, k) => { v += (0.22 / (k + 1)) * Math.sin(2 * Math.PI * f * t + k); });
+    return v * (0.8 + 0.2 * Math.sin(2 * Math.PI * 3 * t));
+  });
+
+test("assignSpeakers groups by voice, not by alternation", () => {
+  const r = 16000;
+  const A = () => voice(2, r, 110, [500, 1000, 2500]);
+  const B = () => voice(2, r, 220, [900, 1800, 3200]);
+  // Instructor speaks twice in a row: alternating labels would flip wrongly.
+  const x = cat(A(), silence(0.8, r), A(), silence(0.8, r), B(), silence(0.8, r), A(), silence(0.8, r), B());
+  const turns = splitTurns(x, r);
+  assert.equal(turns.length, 5);
+  const { labels, method } = assignSpeakers(x, r, turns);
+  assert.equal(method, "voice");
+  assert.deepEqual(labels, ["강사", "강사", "학생", "강사", "학생"]);
+});
+
+test("assignSpeakers falls back to alternating for identical voices", () => {
+  const r = 16000;
+  const A = () => voice(2, r, 140, [600, 1200, 2600]);
+  const x = cat(A(), silence(0.8, r), A(), silence(0.8, r), A());
+  const turns = splitTurns(x, r);
+  const { labels, method } = assignSpeakers(x, r, turns);
+  assert.equal(method, "alternate");
+  assert.deepEqual(labels, ["강사", "학생", "강사"]);
+});
+
+test("packTurns packs short turns and splits on span/gap", () => {
+  const r = 16000;
+  const turns = [
+    { start: 0, end: 2 * r }, { start: 3 * r, end: 5 * r },
+    { start: 6 * r, end: 8 * r }, { start: 40 * r, end: 42 * r },
+    { start: 43 * r, end: 75 * r }, { start: 76 * r, end: 78 * r },
+  ];
+  const jobs = packTurns(turns, r);
+  assert.deepEqual(jobs.map((j) => j.indices), [[0, 1, 2], [3], [4], [5]]);
+});
+
+test("assignChunksToTurns splits a boundary-spanning chunk by overlap", () => {
+  const r = 16000;
+  const turns = [{ start: 0, end: 4 * r }, { start: 5 * r, end: 9 * r }];
+  const chunks = [
+    { timestamp: [0.2, 3.8], text: "hello there" },
+    { timestamp: [3.0, 6.0], text: "one two three four" }, // spans the boundary
+    { timestamp: [6.2, 8.8], text: "thank you" },
+  ];
+  const texts = assignChunksToTurns(chunks, turns, [0, 1], r, 0);
+  assert.equal(texts.get(0), "hello there one two");
+  assert.equal(texts.get(1), "three four thank you");
+});
+
+test("changelog lists the current version first, both languages", () => {
+  assert.equal(CHANGELOG[0].version, APP_VERSION);
+  for (const e of CHANGELOG) {
+    assert.ok(e.ko.length && e.en.length, e.version);
+  }
+  const versions = CHANGELOG.map((e) => e.version);
+  assert.deepEqual(versions, [...versions].sort().reverse());
+  assert.ok(t("changelog", "ko") && t("changelog", "en"));
+});
