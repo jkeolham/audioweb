@@ -1,5 +1,5 @@
 // Network-first for pages, cache-first for hashed assets. Model files are cached by transformers.js itself.
-const C = "audioweb-v4";
+const C = "audioweb-v5";
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (e) => e.waitUntil(self.clients.claim()));
 self.addEventListener("fetch", (e) => {
